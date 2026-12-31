@@ -396,7 +396,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <div className="flex items-center justify-between">
               <h4 className="font-bold text-slate-900 dark:text-white flex items-center gap-2 text-sm">
                 <Key className="w-4 h-4 text-emerald-500" />
-                2. Mô hình AI ({provider === 'gemini' ? 'Gemini 3.x / 2.5' : 'Agent Platform'})
+                2. Mô hình AI ({provider === 'gemini' ? 'Gemini 3.x Stable' : 'Agent Platform'})
               </h4>
               <span className="text-[11px] text-emerald-600 dark:text-emerald-400 font-semibold">
                 Tự động Fallback đa tầng khi quá tải

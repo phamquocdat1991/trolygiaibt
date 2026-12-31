@@ -1,3 +1,5 @@
+import { DEFAULT_GEMINI_MODEL } from './models';
+
 export interface LogPayload {
   timestamp?: string;
   subject?: string;
@@ -23,7 +25,7 @@ export async function logToGoogleSheets(
       grade: payload.grade || 'all',
       mode: payload.mode || 'guided',
       success: payload.success ? 'TRUE' : 'FALSE',
-      model: payload.model || 'gemini-3.7-flash',
+      model: payload.model || DEFAULT_GEMINI_MODEL,
       errorType: payload.errorType || '',
     };
 

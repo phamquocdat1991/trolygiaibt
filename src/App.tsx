@@ -1,20 +1,20 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, lazy, Suspense } from 'react';
 import { LearningHome } from './components/LearningHome';
 import { Header } from './components/Header';
 import { Sidebar } from './components/Sidebar';
 import { ChatMessage } from './components/ChatMessage';
 import { Composer } from './components/Composer';
-import { SettingsModal } from './components/SettingsModal';
 import { InstructionsModal } from './components/InstructionsModal';
 import { AboutModal } from './components/AboutModal';
-import { HistoryModal } from './components/HistoryModal';
 import { ImagePreviewModal } from './components/ImagePreviewModal';
 import { OnboardingKeyModal } from './components/OnboardingKeyModal';
-import { VirtualLabModal } from './components/VirtualLabModal';
-import { FlashcardModal } from './components/FlashcardModal';
-import { ExamGeneratorModal } from './components/ExamGeneratorModal';
-import { InteractiveQuizModal } from './components/InteractiveQuizModal';
-import { exportConversationToWord } from './lib/docxExport';
+
+const SettingsModal = lazy(() => import('./components/SettingsModal').then((m) => ({ default: m.SettingsModal })));
+const HistoryModal = lazy(() => import('./components/HistoryModal').then((m) => ({ default: m.HistoryModal })));
+const VirtualLabModal = lazy(() => import('./components/VirtualLabModal').then((m) => ({ default: m.VirtualLabModal })));
+const FlashcardModal = lazy(() => import('./components/FlashcardModal').then((m) => ({ default: m.FlashcardModal })));
+const ExamGeneratorModal = lazy(() => import('./components/ExamGeneratorModal').then((m) => ({ default: m.ExamGeneratorModal })));
+const InteractiveQuizModal = lazy(() => import('./components/InteractiveQuizModal').then((m) => ({ default: m.InteractiveQuizModal })));
 import {
   Conversation,
   ChatMessage as ChatMessageType,
@@ -622,8 +622,9 @@ export default function App() {
           onOpenExamGenerator={() => setExamGeneratorOpen(true)}
           onOpenVirtualLab={() => setVirtualLabOpen(true)}
           onOpenFlashcards={() => setFlashcardOpen(true)}
-          onExportWord={() => {
+          onExportWord={async () => {
             if (activeConversation && activeConversation.messages.length > 0) {
+              const { exportConversationToWord } = await import('./lib/docxExport');
               exportConversationToWord(activeConversation);
               showToast('Đã xuất bài học sang tệp Word (.doc) chuẩn.');
             } else {
@@ -781,14 +782,18 @@ export default function App() {
         </div>
       )}
 
-      {/* Settings Modal */}
-      <SettingsModal
-        isOpen={settingsOpen}
-        onClose={() => setSettingsOpen(false)}
-        settings={settings}
-        onSave={handleSaveSettings}
-        onToast={showToast}
-      />
+      {/* Secondary Lazy-Loaded Modals */}
+      <Suspense fallback={null}>
+        {settingsOpen && (
+          <SettingsModal
+            isOpen={settingsOpen}
+            onClose={() => setSettingsOpen(false)}
+            settings={settings}
+            onSave={handleSaveSettings}
+            onToast={showToast}
+          />
+        )}
+      </Suspense>
 
       {/* Onboarding API Key Modal */}
       <OnboardingKeyModal
@@ -810,15 +815,18 @@ export default function App() {
       {/* About Modal */}
       <AboutModal isOpen={aboutOpen} onClose={() => setAboutOpen(false)} />
 
-      {/* History Modal */}
-      <HistoryModal
-        isOpen={historyOpen}
-        onClose={() => setHistoryOpen(false)}
-        conversations={conversations}
-        onSelectConversation={handleSelectConversation}
-        onDeleteConversation={handleDeleteConversation}
-        onClearAllHistory={handleClearAllHistory}
-      />
+      <Suspense fallback={null}>
+        {historyOpen && (
+          <HistoryModal
+            isOpen={historyOpen}
+            onClose={() => setHistoryOpen(false)}
+            conversations={conversations}
+            onSelectConversation={handleSelectConversation}
+            onDeleteConversation={handleDeleteConversation}
+            onClearAllHistory={handleClearAllHistory}
+          />
+        )}
+      </Suspense>
 
       {/* Image Preview Modal */}
       <ImagePreviewModal
@@ -826,39 +834,51 @@ export default function App() {
         onClose={() => setPreviewImageUrl(null)}
       />
 
-      {/* Virtual Lab Modal */}
-      <VirtualLabModal
-        isOpen={virtualLabOpen}
-        onClose={() => setVirtualLabOpen(false)}
-        onToast={showToast}
-      />
+      <Suspense fallback={null}>
+        {virtualLabOpen && (
+          <VirtualLabModal
+            isOpen={virtualLabOpen}
+            onClose={() => setVirtualLabOpen(false)}
+            onToast={showToast}
+          />
+        )}
+      </Suspense>
 
-      {/* Flashcard SM-2 Modal */}
-      <FlashcardModal
-        isOpen={flashcardOpen}
-        onClose={() => setFlashcardOpen(false)}
-        onToast={showToast}
-      />
+      <Suspense fallback={null}>
+        {flashcardOpen && (
+          <FlashcardModal
+            isOpen={flashcardOpen}
+            onClose={() => setFlashcardOpen(false)}
+            onToast={showToast}
+          />
+        )}
+      </Suspense>
 
-      {/* Exam Generator Modal */}
-      <ExamGeneratorModal
-        isOpen={examGeneratorOpen}
-        onClose={() => setExamGeneratorOpen(false)}
-        settings={settings}
-        onStartQuiz={(exam) => {
-          setActiveExam(exam);
-          setQuizModalOpen(true);
-        }}
-        onToast={showToast}
-      />
+      <Suspense fallback={null}>
+        {examGeneratorOpen && (
+          <ExamGeneratorModal
+            isOpen={examGeneratorOpen}
+            onClose={() => setExamGeneratorOpen(false)}
+            settings={settings}
+            onStartQuiz={(exam) => {
+              setActiveExam(exam);
+              setQuizModalOpen(true);
+            }}
+            onToast={showToast}
+          />
+        )}
+      </Suspense>
 
-      {/* Interactive Quiz Runner Modal */}
-      <InteractiveQuizModal
-        isOpen={quizModalOpen}
-        onClose={() => setQuizModalOpen(false)}
-        exam={activeExam}
-        onToast={showToast}
-      />
+      <Suspense fallback={null}>
+        {quizModalOpen && (
+          <InteractiveQuizModal
+            isOpen={quizModalOpen}
+            onClose={() => setQuizModalOpen(false)}
+            exam={activeExam}
+            onToast={showToast}
+          />
+        )}
+      </Suspense>
     </div>
   );
 }

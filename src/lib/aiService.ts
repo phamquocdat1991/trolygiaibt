@@ -1,5 +1,5 @@
 import { createGoogleAiClient, AiProvider } from './aiClientFactory';
-import { getFallbackModels, modelSupportsThinking } from './models';
+import { getFallbackModels, modelSupportsThinking, normalizeModelId } from './models';
 import { parseApiError } from './errors';
 import { rotateApiKey } from './storage';
 import { ImageAttachment } from '../types';
@@ -36,10 +36,23 @@ export interface GenerateTextOptions {
  * Tạo danh sách các model dự phòng theo thứ tự ưu tiên
  */
 function getOrderedModels(selectedModel: string, provider: AiProvider = 'gemini'): string[] {
+  const normalized = normalizeModelId(selectedModel, provider);
   const fallbacks = getFallbackModels(provider);
-  const list = [selectedModel, ...fallbacks];
-  // Loại bỏ các model trùng lặp
+  const list = [normalized, ...fallbacks];
   return Array.from(new Set(list));
+}
+
+function isFatalRequestError(err: unknown): boolean {
+  const errObj = err as { status?: number; statusCode?: number; message?: string };
+  const status = errObj?.status ?? errObj?.statusCode;
+  if (status === 400 || status === 401 || status === 403) return true;
+  const text = `${errObj?.message || ''} ${String(err || '')}`.toLowerCase();
+  return (
+    text.includes('invalid_argument') ||
+    text.includes('api_key_invalid') ||
+    text.includes('invalid api key') ||
+    text.includes('permission_denied')
+  );
 }
 
 /**
@@ -80,7 +93,7 @@ function buildConfig({
     // Chỉ áp thinkingConfig nếu model thực sự hỗ trợ
     if (modelSupportsThinking(model, provider)) {
       config.thinkingConfig = {
-        thinkingLevel: 'HIGH',
+        thinkingLevel: 'MEDIUM',
       };
     }
     // Không thêm temperature/topP/topK
@@ -156,11 +169,16 @@ export async function streamChatCompletion({
     // Tránh trường hợp partial text từ model trước bị ghép vào response model sau
     let accumulatedText = '';
 
-    const attemptTimeout = currentModel.includes('lite') ? 6000 : currentModel.includes('3.8') ? 10000 : 8000;
+    const attemptTimeout = currentModel.includes('lite') ? 10000 : currentModel.includes('3.8') ? 20000 : 15000;
     const attemptController = new AbortController();
     let hasReceivedFirstChunk = false;
+    let timedOut = false;
+    const onUserAbort = () => attemptController.abort(signal?.reason);
+    signal?.addEventListener('abort', onUserAbort, { once: true });
+
     const firstChunkTimer = setTimeout(() => {
       if (!hasReceivedFirstChunk) {
+        timedOut = true;
         attemptController.abort(new Error(`Timeout sau ${attemptTimeout}ms khi chờ phản hồi đầu tiên`));
       }
     }, attemptTimeout);
@@ -190,28 +208,32 @@ export async function streamChatCompletion({
         }
       }
 
-      clearTimeout(firstChunkTimer);
-
       // Hoàn thành thành công
       return {
         fullText: accumulatedText,
         modelUsed: currentModel,
       };
     } catch (err: unknown) {
-      if ((err as Error).name === 'AbortError') {
-        throw err;
+      // Chỉ dừng toàn bộ khi NGƯỜI DÙNG bấm Hủy, KHÔNG dừng khi per-model timeout tự ngắt
+      if (signal?.aborted) {
+        throw new DOMException('Yêu cầu đã bị hủy bởi người dùng.', 'AbortError');
       }
 
       lastError = err;
       const errorParsed = parseApiError(err);
 
-      // Nếu là lỗi Auth/Key Invalid → Dừng ngay, không thử fallback model khác
-      if (errorParsed.type === 'INVALID_API_KEY') {
+      // Lỗi cố định (400/401/403) → Dừng ngay, không thử fallback model khác
+      if (
+        !timedOut &&
+        (errorParsed.type === 'INVALID_API_KEY' ||
+          errorParsed.type === 'PERMISSION_DENIED' ||
+          isFatalRequestError(err))
+      ) {
         throw err;
       }
 
       // Nếu là lỗi Quota 429 → Thử xoay API Key nếu có
-      if (errorParsed.type === 'RATE_LIMIT') {
+      if (!timedOut && errorParsed.type === 'RATE_LIMIT') {
         const rotatedKey = rotateApiKey();
         if (rotatedKey) {
           effectiveKey = rotatedKey;
@@ -223,15 +245,21 @@ export async function streamChatCompletion({
         throw err;
       }
 
-      // MODEL_OVERLOADED, MODEL_NOT_FOUND, SERVER_ERROR (500) → Fallback model tiếp theo
+      // Timeout, MODEL_OVERLOADED, MODEL_NOT_FOUND, SERVER_ERROR (500) → Fallback model tiếp theo
       if (i < modelsToTry.length - 1) {
         const nextModel = modelsToTry[i + 1];
+        const reason = timedOut
+          ? `Model ${currentModel} phản hồi chậm (>${Math.round(attemptTimeout / 1000)}s), đang chuyển dự phòng.`
+          : errorParsed.message;
         if (onModelFallback) {
-          onModelFallback(currentModel, nextModel, errorParsed.message);
+          onModelFallback(currentModel, nextModel, reason);
         }
-        console.warn(`[AI Fallback] Model ${currentModel} gặp sự cố (${errorParsed.type}), tự động chuyển sang ${nextModel}...`);
+        console.warn(`[AI Fallback] Model ${currentModel} gặp sự cố (${timedOut ? 'TIMEOUT' : errorParsed.type}), tự động chuyển sang ${nextModel}...`);
         continue;
       }
+    } finally {
+      clearTimeout(firstChunkTimer);
+      signal?.removeEventListener('abort', onUserAbort);
     }
   }
 
@@ -284,7 +312,7 @@ export async function generateTextContent({
       const contents = [{ role: 'user', parts }];
       const config = buildConfig({ model: currentModel, provider, systemPrompt, responseMimeType });
 
-      const attemptTimeout = currentModel.includes('lite') ? 6000 : currentModel.includes('3.8') ? 10000 : 8000;
+      const attemptTimeout = currentModel.includes('lite') ? 15000 : currentModel.includes('3.8') ? 35000 : 25000;
       const attemptController = new AbortController();
       const timer = setTimeout(() => attemptController.abort(new Error(`Timeout sau ${attemptTimeout}ms`)), attemptTimeout);
       (config as any).abortSignal = attemptController.signal;
@@ -308,8 +336,12 @@ export async function generateTextContent({
       lastError = err;
       const errorParsed = parseApiError(err);
 
-      // Lỗi auth → dừng ngay
-      if (errorParsed.type === 'INVALID_API_KEY') {
+      // Lỗi cố định (400/401/403) → dừng ngay
+      if (
+        errorParsed.type === 'INVALID_API_KEY' ||
+        errorParsed.type === 'PERMISSION_DENIED' ||
+        isFatalRequestError(err)
+      ) {
         throw err;
       }
 

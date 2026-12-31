@@ -16,6 +16,38 @@ const PORT = 3000;
 app.use(express.json({ limit: '10mb' }));
 app.use(express.urlencoded({ extended: true, limit: '10mb' }));
 
+const DEPRECATED_MODEL_RE =
+  /^(?:gemini-2\.0|gemini-2\.5|gemini-3\.7-flash|gemini-3\.5-flash$|gemini-3\.1-flash-lite|gemini-3\.1-pro-preview|gemini-3-flash-preview|gemini-3-pro-preview)/i;
+
+function normalizeServerModel(raw?: string): string {
+  const m = (raw || process.env.GEMINI_MODEL || process.env.DEFAULT_GEMINI_MODEL || '').trim();
+  if (!m || DEPRECATED_MODEL_RE.test(m)) return 'gemini-3.8-flash';
+  return m;
+}
+
+function getServerModelWaterfall(preferred?: string): Array<{ model: string; timeoutMs: number }> {
+  const primary = normalizeServerModel(preferred);
+  return [
+    { model: primary, timeoutMs: 25000 },
+    { model: 'gemini-3.6-flash', timeoutMs: 18000 },
+    { model: 'gemini-3.5-flash-lite', timeoutMs: 12000 },
+  ].filter((c, i, arr) => arr.findIndex((x) => x.model === c.model) === i);
+}
+
+function isFatalServerGeminiError(err: unknown): boolean {
+  const errObj = err as { status?: number; statusCode?: number; message?: string };
+  const status = errObj?.status ?? errObj?.statusCode;
+  if (status === 400 || status === 401 || status === 403) return true;
+  const lower = `${errObj?.message || ''} ${String(err || '')}`.toLowerCase();
+  return (
+    lower.includes('api_key_invalid') ||
+    lower.includes('invalid api key') ||
+    lower.includes('unauthenticated') ||
+    lower.includes('permission_denied') ||
+    lower.includes('invalid_argument')
+  );
+}
+
 // Health check
 app.get('/api/health', (req: Request, res: Response) => {
   res.json({
@@ -109,7 +141,7 @@ app.post('/api/chat', async (req: Request, res: Response) => {
       },
     });
 
-    const selectedModel = model || process.env.DEFAULT_GEMINI_MODEL || 'gemini-3.8-flash';
+    const selectedModel = normalizeServerModel(model);
 
     // Format conversation history for Gemini API contents
     const contents = messages.map((m: { role: string; content: string; attachment?: { data: string; mimeType: string } }) => {
@@ -133,34 +165,43 @@ app.post('/api/chat', async (req: Request, res: Response) => {
       return { role, parts };
     });
 
-    const config: Record<string, unknown> = {};
-    if (!selectedModel.startsWith('gemini-3')) {
-      config.temperature = 0.4;
-    }
-    if (systemPrompt) {
-      config.systemInstruction = systemPrompt;
-    }
-
+    const waterfall = getServerModelWaterfall(selectedModel);
     let response;
-    try {
-      response = await ai.models.generateContent({
-        model: selectedModel,
-        contents,
-        config,
-      });
-    } catch (primaryErr: unknown) {
-      const errMsg = primaryErr instanceof Error ? primaryErr.message : String(primaryErr);
-      console.warn(`[Model ${selectedModel} failed]:`, errMsg);
+    let modelUsed = selectedModel;
+    let lastErr: unknown = null;
 
-      // Fallback chain theo chuẩn api.md
-      const fallbacks = ['gemini-3.8-flash', 'gemini-3.7-flash', 'gemini-3.6-flash', 'gemini-2.5-flash'];
-      const nextFallback = fallbacks.find((m) => m !== selectedModel) || 'gemini-3.7-flash';
-      console.log(`[Fallback] Trying ${nextFallback} as fallback...`);
-      response = await ai.models.generateContent({
-        model: nextFallback,
-        contents,
-        config,
-      });
+    for (const candidate of waterfall) {
+      const controller = new AbortController();
+      const timer = setTimeout(
+        () => controller.abort(new Error(`Timeout sau ${candidate.timeoutMs}ms`)),
+        candidate.timeoutMs
+      );
+      try {
+        const config: Record<string, unknown> = { abortSignal: controller.signal };
+        if (!candidate.model.startsWith('gemini-3')) {
+          config.temperature = 0.4;
+        }
+        if (systemPrompt) {
+          config.systemInstruction = systemPrompt;
+        }
+        response = await ai.models.generateContent({
+          model: candidate.model,
+          contents,
+          config,
+        });
+        modelUsed = candidate.model;
+        break;
+      } catch (err: unknown) {
+        lastErr = err;
+        if (isFatalServerGeminiError(err)) throw err;
+        console.warn(`[Model ${candidate.model} failed, trying fallback]:`, err instanceof Error ? err.message : String(err));
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+
+    if (!response) {
+      throw lastErr || new Error('Tất cả model Gemini đều không phản hồi.');
     }
 
     const textOutput = response?.text || 'Anh Giáo chưa nhận được câu trả lời từ hệ thống. Em vui lòng thử lại nhé!';
@@ -168,7 +209,7 @@ app.post('/api/chat', async (req: Request, res: Response) => {
     return res.json({
       success: true,
       text: textOutput,
-      modelUsed: selectedModel,
+      modelUsed,
     });
   } catch (err: unknown) {
     const errorMsg = err instanceof Error ? err.message : String(err);
@@ -228,7 +269,7 @@ app.post('/api/chat-stream', async (req: Request, res: Response) => {
       },
     });
 
-    const selectedModel = model || process.env.DEFAULT_GEMINI_MODEL || 'gemini-3.8-flash';
+    const selectedModel = normalizeServerModel(model);
 
     const contents = messages.map((m: { role: string; content: string; attachment?: { data: string; mimeType: string } }) => {
       const role = m.role === 'assistant' ? 'model' : 'user';
@@ -250,42 +291,65 @@ app.post('/api/chat-stream', async (req: Request, res: Response) => {
       return { role, parts };
     });
 
-    const config: Record<string, unknown> = {};
-    if (!selectedModel.startsWith('gemini-3')) {
-      config.temperature = 0.4;
-    }
-    if (systemPrompt) {
-      config.systemInstruction = systemPrompt;
-    }
+    const waterfall = getServerModelWaterfall(selectedModel);
+    let streamSucceeded = false;
+    let modelUsed = selectedModel;
+    let lastErr: unknown = null;
 
-    let streamResponse;
-    try {
-      streamResponse = await ai.models.generateContentStream({
-        model: selectedModel,
-        contents,
-        config,
-      });
-    } catch (primaryErr: unknown) {
-      const fallbacks = ['gemini-3.8-flash', 'gemini-3.7-flash', 'gemini-3.6-flash', 'gemini-2.5-flash'];
-      const nextFallback = fallbacks.find((m) => m !== selectedModel) || 'gemini-3.7-flash';
-      console.warn(`[Stream Model ${selectedModel} failed, trying fallback ${nextFallback}]:`, primaryErr);
-      streamResponse = await ai.models.generateContentStream({
-        model: nextFallback,
-        contents,
-        config,
-      });
-    }
-
-    for await (const chunk of streamResponse) {
+    for (const candidate of waterfall) {
       if (isAborted) break;
-      const textChunk = chunk.text;
-      if (textChunk) {
-        res.write(`data: ${JSON.stringify({ text: textChunk })}\n\n`);
+      const controller = new AbortController();
+      let gotFirstChunk = false;
+      const timer = setTimeout(() => {
+        if (!gotFirstChunk) {
+          controller.abort(new Error(`Timeout sau ${candidate.timeoutMs}ms`));
+        }
+      }, candidate.timeoutMs);
+
+      try {
+        const config: Record<string, unknown> = { abortSignal: controller.signal };
+        if (!candidate.model.startsWith('gemini-3')) {
+          config.temperature = 0.4;
+        }
+        if (systemPrompt) {
+          config.systemInstruction = systemPrompt;
+        }
+
+        const streamResponse = await ai.models.generateContentStream({
+          model: candidate.model,
+          contents,
+          config,
+        });
+
+        for await (const chunk of streamResponse) {
+          gotFirstChunk = true;
+          clearTimeout(timer);
+          if (isAborted) break;
+          const textChunk = chunk.text;
+          if (textChunk) {
+            res.write(`data: ${JSON.stringify({ text: textChunk })}\n\n`);
+          }
+        }
+        modelUsed = candidate.model;
+        streamSucceeded = true;
+        break;
+      } catch (err: unknown) {
+        lastErr = err;
+        if (gotFirstChunk || isFatalServerGeminiError(err)) {
+          throw err;
+        }
+        console.warn(`[Stream Model ${candidate.model} failed, trying fallback]:`, err instanceof Error ? err.message : String(err));
+      } finally {
+        clearTimeout(timer);
       }
     }
 
+    if (!streamSucceeded && !isAborted) {
+      throw lastErr || new Error('Tất cả model Gemini đều không phản hồi.');
+    }
+
     if (!isAborted) {
-      res.write(`data: ${JSON.stringify({ done: true, modelUsed: selectedModel })}\n\n`);
+      res.write(`data: ${JSON.stringify({ done: true, modelUsed })}\n\n`);
     }
     res.end();
   } catch (err: unknown) {

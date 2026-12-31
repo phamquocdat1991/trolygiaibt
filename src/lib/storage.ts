@@ -1,6 +1,6 @@
 import { Conversation, UserSettings } from '../types';
 import { AiProvider } from './aiClientFactory';
-import { DEFAULT_GEMINI_MODEL, getDefaultModelForProvider } from './models';
+import { DEFAULT_GEMINI_MODEL, normalizeModelId } from './models';
 
 const STORAGE_KEYS = {
   SETTINGS: 'anhgiao_settings_v2',
@@ -69,7 +69,7 @@ export function loadSettings(): UserSettings {
       agentPlatformApiKey,
       apiKey: activeKey,
       apiKeyList,
-      model: parsed.model || getDefaultModelForProvider(provider),
+      model: normalizeModelId(parsed.model, provider),
     };
   } catch {
     return DEFAULT_SETTINGS;
