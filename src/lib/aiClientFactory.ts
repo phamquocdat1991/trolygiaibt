@@ -1,4 +1,4 @@
-import { GoogleGenAI } from '@google/genai';
+import type { GoogleGenAI } from '@google/genai';
 
 export type AiProvider = 'gemini' | 'agent-platform';
 
@@ -29,11 +29,12 @@ export const isValidGoogleAiApiKey = (key: string): boolean => {
  * Client factory duy nhất khởi tạo GoogleGenAI SDK cho cả Gemini API và Agent Platform API
  * theo đúng quy chuẩn api.md
  */
-export const createGoogleAiClient = (
+export const createGoogleAiClient = async (
   apiKey: string,
   provider: AiProvider = 'gemini'
-): GoogleGenAI => {
-  const cleanKey = apiKey.trim();
+): Promise<GoogleGenAI> => {
+  const cleanKey = normalizeOpaqueKey(apiKey);
+  const { GoogleGenAI } = await import('@google/genai');
   if (provider === 'agent-platform') {
     // Cờ kỹ thuật bắt buộc của Google Gen AI SDK để định tuyến tới aiplatform.googleapis.com
     return new GoogleGenAI({

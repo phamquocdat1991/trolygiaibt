@@ -184,7 +184,7 @@ export async function streamChatCompletion({
     }, attemptTimeout);
 
     try {
-      const ai = createGoogleAiClient(effectiveKey, provider);
+      const ai = await createGoogleAiClient(effectiveKey, provider);
       const contents = formatContents(messages);
       const config = buildConfig({ model: currentModel, provider, systemPrompt });
       (config as any).abortSignal = attemptController.signal;
@@ -292,7 +292,7 @@ export async function generateTextContent({
     const currentModel = modelsToTry[i];
 
     try {
-      const ai = createGoogleAiClient(effectiveKey, provider);
+      const ai = await createGoogleAiClient(effectiveKey, provider);
       const parts: Array<{ text: string } | { inlineData: { data: string; mimeType: string } }> = [];
 
       if (attachment && attachment.data && attachment.mimeType) {

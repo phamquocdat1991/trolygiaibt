@@ -95,7 +95,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     setKeyTestStatus(null);
 
     try {
-      const ai = createGoogleAiClient(activeKey, provider);
+      const ai = await createGoogleAiClient(activeKey, provider);
       const testModel = model || getDefaultModelForProvider(provider);
       const res = await ai.models.generateContent({
         model: testModel,

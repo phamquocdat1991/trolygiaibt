@@ -19,9 +19,6 @@ export default defineConfig(() => {
             if (id.includes('node_modules/react/') || id.includes('node_modules/react-dom/')) {
               return 'vendor-react';
             }
-            if (id.includes('node_modules/@google/genai')) {
-              return 'vendor-genai';
-            }
             if (id.includes('node_modules/katex')) {
               return 'vendor-katex';
             }
